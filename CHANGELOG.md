@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.7.17 — 2026-11-30
+
+- A build directory whose `CMakeCache.txt` belongs to another source directory (a copied, moved or renamed project) no longer blocks the build with `现有缓存属于另一个源码目录`. The extension now asks once, then reconfigures that build directory with `cmake --fresh` and rebuilds everything; declining cancels without touching the cache.
+- The cache check compares canonical paths (realpath, case-insensitive), so a build directory reached through a different path spelling is not mistaken for a foreign one.
+- When the selected CMake is older than 3.24 (`--fresh` unavailable), the error now names the cached source directory and offers the **配置工程** action instead of sending you to the file system.
+- Build or dependency checks that still meet a foreign cache report the same actionable error instead of the old "use the correct configuration directory" dead end.
+
 ## 0.7.16 — 2026-11-27
 
 - Fixed ST-Link debugging failing with `Error: open failed` on OpenOCD 0.13+ builds (#1). The direct-DAP driver was started without `interface/stlink.cfg`, and that script is what supplies the ST-Link USB VID/PID list; without it libusb matches no device at all. Debug and flash both load the interface script now.

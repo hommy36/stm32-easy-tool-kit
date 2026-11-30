@@ -93,6 +93,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       return true;
     },
+    confirmCacheReset: async (home, source) => {
+      const choice = await vscode.window.showWarningMessage(t("构建目录缓存与当前工程不一致"), { modal: true,
+        detail: t("缓存所属源码目录：{0}\n当前源码目录：{1}\n\n重新配置会删除该构建目录中的 CMake 缓存与 CMakeFiles，并完整重编译一次。", home, source) },
+        t("删除缓存并重新配置"));
+      return choice === t("删除缓存并重新配置");
+    },
     confirmHardware: async (action, settings, evidence) => {
       const openocd = (await state.list()).find(tool => tool.id === 'openocd');
       if (!settings.targetScript) throw new Error(t('请先自动识别或选择芯片配置脚本'));

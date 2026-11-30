@@ -40,7 +40,8 @@ export class BuildService {
   private readonly cmake: string;
   constructor(private readonly tools: ToolInstallation[], private readonly log: BuildLog,
     private readonly guard: () => void, private readonly runner: (request: JobRequest) => Promise<JobResult> = runJob,
-    private readonly clionInstallations = readClionInstallations) {
+    private readonly clionInstallations = readClionInstallations,
+    private readonly confirmCacheReset: (home: string, source: string) => Promise<boolean> = async () => false) {
     this.cmake = tools.find(tool => tool.id === 'cmake')?.executables.cmake ?? '';
     if (!path.isAbsolute(this.cmake)) throw new Error(t("请先选择或安装 CMake"));
     this.environment = buildToolEnvironment(process.env, tools);
@@ -130,7 +131,17 @@ export class BuildService {
     await this.validateSelection(selection);
     this.guard();
     if (signal.aborted) throw new BuildCancelled();
-    await this.checkCache(selection);
+    const mismatch = await this.checkCache(selection);
+    if (mismatch?.home && !this.supportsFresh()) throw new Error(t("构建目录的缓存属于另一个源码目录（{0}），请重新配置工程", mismatch.home));
+    if (mismatch?.generator) throw new Error(t("现有缓存 generator 与所选配置冲突；插件不会清理缓存，请选择独立的已有配置"));
+    let discardCache = false;
+    if (mismatch?.home) {
+      if (!await this.confirmCacheReset(mismatch.home, selection.sourceDirectory)) throw new BuildCancelled();
+      this.guard();
+      if (signal.aborted) throw new BuildCancelled();
+      this.log('stderr', `${t("已确认删除旧缓存并重新配置构建目录。")}\n`, selection.binaryDirectory);
+      discardCache = true;
+    }
     const previous = await fileApiStamp(selection.binaryDirectory);
     await prepareFileApi(selection.binaryDirectory);
     const optimizationArgs = await optimizationConfigureArgs(selection);
@@ -138,6 +149,7 @@ export class BuildService {
     const makeProgram = selection.generator?.startsWith('Ninja') && ninja && path.isAbsolute(ninja)
       ? `-DCMAKE_MAKE_PROGRAM=${ninja.replace(/\\/g, '/')}` : undefined;
     await this.execute(selection.sourceDirectory, [...(selection.configureArgs ?? ['--preset', selection.configurePreset]),
+      ...(discardCache ? ['--fresh'] : []),
       '-DCMAKE_EXPORT_COMPILE_COMMANDS:BOOL=ON', ...(makeProgram ? [makeProgram] : []), ...optimizationArgs], signal, false,
       selection.configureArgs ? selection.configureEnvironment : this.environment);
     await verifyOptimization(selection);
@@ -149,7 +161,9 @@ export class BuildService {
   async build(selection: ResolvedSelection, target: FirmwareTarget, signal: AbortSignal): Promise<BuildModel> {
     await this.validateSelection(selection);
     if (selection.cleanFirst || selection.packageOnly) throw new Error(t("此构建预设含清理/仅解析包操作，不能用于安全固件构建；请选择其他已有构建预设"));
-    await this.checkCache(selection);
+    const mismatch = await this.checkCache(selection);
+    if (mismatch?.home) throw new Error(t("构建目录的缓存属于另一个源码目录（{0}），请重新配置工程", mismatch.home));
+    if (mismatch?.generator) throw new Error(t("现有缓存 generator 与所选配置冲突；插件不会清理缓存，请选择独立的已有配置"));
     await verifyOptimization(selection);
     const before = await readBuildModel(selection.binaryDirectory);
     await this.checkModel(before, selection);
@@ -319,29 +333,49 @@ export class BuildService {
     try { return (await fs.realpath(left)).toLowerCase() === (await fs.realpath(right)).toLowerCase(); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
   }
-  private async checkCache(selection: ResolvedSelection): Promise<void> {
+  private async checkCache(selection: ResolvedSelection): Promise<{ home?: string; generator?: string } | undefined> {
     let data: string;
     try {
       const file = path.join(selection.binaryDirectory, 'CMakeCache.txt');
       if ((await fs.stat(file)).size > 16777216) throw new Error(t("CMakeCache 超过大小限制"));
       data = await fs.readFile(file, 'utf8');
-    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error; }
     const cache = new Map<string, string>();
     for (const line of data.split(/\r?\n/)) {
       const match = /^([^/#][^:]*):[^=]+=(.*)$/.exec(line);
       if (match) cache.set(match[1], match[2]);
     }
-    await this.checkIdentity(cache, selection);
+    const mismatch = await this.cacheMismatch(cache, selection);
+    if (mismatch.home || mismatch.generator) return mismatch;
+    await this.checkCompilers(cache);
+    return undefined;
   }
   private async checkModel(model: BuildModel, selection: ResolvedSelection): Promise<void> {
     if ((await fs.realpath(model.sourceDirectory)).toLowerCase() !== (await fs.realpath(selection.sourceDirectory)).toLowerCase()) throw new Error(t("CMake 配置结果属于另一个源码工程"));
     await this.checkIdentity(model.cache, selection);
   }
-  private async checkIdentity(cache: Map<string, string>, selection: ResolvedSelection): Promise<void> {
+  /** A build directory can be copied or moved with the project; compare canonical paths so aliases do not look foreign. */
+  private async sameDirectory(left: string, right: string): Promise<boolean> {
+    const canonical = async (value: string) => {
+      try { return (await fs.realpath(value)).toLowerCase(); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return path.resolve(value).toLowerCase(); throw error; }
+    };
+    return await canonical(left) === await canonical(right);
+  }
+  private async cacheMismatch(cache: Map<string, string>, selection: ResolvedSelection): Promise<{ home?: string; generator?: string }> {
     const home = cache.get('CMAKE_HOME_DIRECTORY');
-    if (home && path.resolve(home).toLowerCase() !== path.resolve(selection.sourceDirectory).toLowerCase()) throw new Error(t("现有缓存属于另一个源码目录；插件不会删除缓存，请使用正确的配置目录"));
+    if (home && !await this.sameDirectory(home, selection.sourceDirectory)) return { home };
     const generator = cache.get('CMAKE_GENERATOR');
-    if (generator && selection.generator && generator !== selection.generator) throw new Error(t("现有缓存 generator 与所选配置冲突；插件不会清理缓存，请选择独立的已有配置"));
+    if (generator && selection.generator && generator !== selection.generator) return { generator };
+    return {};
+  }
+  private async checkIdentity(cache: Map<string, string>, selection: ResolvedSelection): Promise<void> {
+    const mismatch = await this.cacheMismatch(cache, selection);
+    if (mismatch.home) throw new Error(t("构建目录的缓存属于另一个源码目录（{0}），请重新配置工程", mismatch.home));
+    if (mismatch.generator) throw new Error(t("现有缓存 generator 与所选配置冲突；插件不会清理缓存，请选择独立的已有配置"));
+    await this.checkCompilers(cache);
+  }
+  private async checkCompilers(cache: Map<string, string>): Promise<void> {
     const arm = this.tools.find(tool => tool.id === 'armGnu');
     for (const [key, name] of [['CMAKE_C_COMPILER', 'gcc'], ['CMAKE_CXX_COMPILER', 'gpp']] as const) {
       const actual = cache.get(key);
@@ -349,6 +383,13 @@ export class BuildService {
       const selected = arm?.executables[name];
       if (!selected || !await this.sameFile(actual, selected)) throw new Error(t("工程实际 {0} 与当前所选 Arm 工具不同: {1}。请核对 toolchain/Presets 显式路径，不会自动覆盖。", key, actual));
     }
+  }
+  /** CMake 3.24 added --fresh; older versions cannot discard a cache in place. */
+  private supportsFresh(): boolean {
+    const match = /(\d+)\.(\d+)/.exec(this.tools.find(tool => tool.id === 'cmake')?.version ?? '');
+    if (!match) return false;
+    const major = Number(match[1]), minor = Number(match[2]);
+    return major > 3 || major === 3 && minor >= 24;
   }
   private async execute(cwd: string, args: string[], signal: AbortSignal, capture = false, env = this.environment, diagnosticDirectory = cwd): Promise<string> {
     this.guard();

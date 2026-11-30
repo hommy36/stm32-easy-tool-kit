@@ -26,6 +26,7 @@ export interface WorkflowHost {
   chooseTarget(targets: FirmwareTarget[]): Promise<FirmwareTarget | undefined>;
   chooseArtifact(files: string[]): Promise<string | undefined>;
   confirmExternal(file: string, kind: string, projectUri?: string): Promise<boolean>;
+  confirmCacheReset?(home: string, source: string): Promise<boolean>;
   confirmHardware(action: 'flash' | 'debug', settings: ProjectSettings, evidence: BuildEvidence): Promise<boolean>;
   rememberExternalRoots?(projectUri: string, roots: string[]): Promise<void>;
   rememberProject(uri: string): Promise<void>;

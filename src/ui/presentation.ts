@@ -41,6 +41,7 @@ export function capabilities(input: {
 }
 export function repairForError(message: string): Repair {
   if (/Cortex-Debug/.test(message)) return 'cortex';
+  if (/构建目录的缓存|build directory cache/i.test(message)) return 'setup';
   if (/Arm/.test(message) && /编译器路径不一致|所选 Arm GCC|Arm compiler paths differ|selected Arm GCC/i.test(message)) return 'tools';
   if (/CMake/.test(message) && /\$<QUOTE>/.test(message)) return 'tools';
   if (/页面已过期|另一窗口|版本|重新加载|stale|another window|revision|reload/i.test(message) && /设置|页面|工程|settings|page|project/i.test(message)) return 'reload';

@@ -43,7 +43,8 @@ export class WorkflowController {
   private readonly presetLoads = new Map<string, Promise<PresetMetadata>>();
   constructor(private readonly store: ProjectStore, private readonly toolSource: { list(): Promise<ToolInstallation[]>; readonly isBusy?: boolean },
     private readonly host: WorkflowHost, private readonly hardware: HardwareWorkflow, private readonly lockDirectory: string,
-    private readonly buildFactory: (tools: ToolInstallation[]) => BuildBackend = tools => new BuildService(tools, host.log.bind(host), host.guard.bind(host)),
+    private readonly buildFactory: (tools: ToolInstallation[]) => BuildBackend = tools => new BuildService(tools, host.log.bind(host), host.guard.bind(host),
+      undefined, undefined, (home, source) => host.confirmCacheReset ? host.confirmCacheReset(home, source) : Promise.resolve(false)),
     initialProjectUri?: string) { this.activeUri = initialProjectUri; }
 
   getSnapshot(): WorkflowSnapshot { return { ...this.snapshot }; }
